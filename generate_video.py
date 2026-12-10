@@ -1,32 +1,37 @@
 #!/usr/bin/env python3
-"""Generate the Astral Age pilot video (54.75 s vertical) from scratch.
+"""Generate the Astral Age pilot video v2 (54.75 s vertical) from scratch.
+
+Concept (picked after drafting 6 candidates, see CONCEPTS.md): Vesper, the
+Star-Sailor of the Seventh Tide — she collects the last light of dying suns
+in 12 glass bottles; the twist is the 13th bottle is empty, it is for her
+own sun, and she pours all twelve lights back into it. Lead character met
+in shot 1 and back in the final shot.
 
 Everything is generated here: 8 original shots drawn procedurally with
-PIL/numpy (nebula skies, stars, glowing sigils, chrome geometry, crystals,
-and a hooded traveller who opens and closes the video), assembled with
-ffmpeg (slow zoom + crossfades), and an original synth-pad soundtrack
-synthesized with ffmpeg sine sources. Nothing is borrowed: no footage,
-no stock art, no existing music, no real people, no other property's
-characters or logos.
+PIL/numpy (nebula skies, stars, a chrome star-sail ship, a star-sailor,
+glowing bottles, a sigil star-chart, twin moons, a rainbow light beam),
+assembled with ffmpeg (slow zoom + crossfades), and an original synth-pad
+soundtrack synthesized with ffmpeg sine sources. Nothing is borrowed: no
+footage, no stock art, no existing music, no real people, no other
+property's characters or logos.
 
 Outputs in this directory:
   video.mp4    - H.264 + AAC, 1080x1920, 54.75 s, vertical
   keyframes.jpg - the 8-still sheet, made with the exact commands from
                   the bounty spec (ffprobe/awk/ffmpeg tile 4x2)
 
-Intermediates live in /tmp/astral-build and are not part of the entry.
+Intermediates live in /tmp/astral-v2-build and are not part of the entry.
 """
 import math
 import os
 import subprocess
-import sys
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 W, H = 1080, 1920
 HERE = os.path.dirname(os.path.abspath(__file__))
-BUILD = "/tmp/astral-build"
+BUILD = "/tmp/astral-v2-build"
 os.makedirs(BUILD, exist_ok=True)
 
 TOTAL = 54.75          # 8 shots x 7.5 s minus 7 x 0.75 s crossfades
@@ -60,7 +65,6 @@ def nebula(seed, dark, mid, bright, glow=None):
     v = np.clip(a * 0.75 + b * 0.45, 0, 1)
     lut = palette_lut(dark, mid, bright)
     out = Image.fromarray(lut[(v * 255).astype(np.uint8)])
-    # vignette: darken the edges so the centre glows
     vig = Image.new("L", (W, H), 0)
     ImageDraw.Draw(vig).ellipse([-W * 0.25, -H * 0.2, W * 1.25, H * 1.2], fill=255)
     vig = vig.filter(ImageFilter.GaussianBlur(220))
@@ -106,35 +110,133 @@ def ridge(img, seed, y0, color):
     return img
 
 
-def traveller(img, cx, feet_y, s, cloak=(8, 8, 20), rim=(170, 150, 230), orb=False):
-    """Hooded traveller silhouette, rim-lit from one side."""
+def glow_ellipse(img, cx, cy, rx, ry, color, blur=30, strength=1.0):
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(layer).ellipse([cx - rx, cy - ry, cx + rx, cy + ry],
+                                 fill=color + (255,))
+    layer = layer.filter(ImageFilter.GaussianBlur(blur))
+    base = img.convert("RGBA")
+    arr = np.asarray(base).astype(int)
+    la = np.asarray(layer).astype(int)
+    alpha = (la[:, :, 3:4] / 255.0) * strength
+    arr[:, :, :3] = np.clip(arr[:, :, :3] + la[:, :, :3] * alpha, 0, 255)
+    return Image.fromarray(arr.astype("uint8")).convert("RGB")
+
+
+def bottle(img, cx, cy, wdt, hgt, color, lit=True):
+    """A small glass bottle with glowing contents; (cx, cy) is its centre."""
+    if lit:
+        img = glow_ellipse(img, cx, cy, wdt * 1.6, hgt * 1.1, color, blur=18)
     d = ImageDraw.Draw(img)
-    d.polygon([(cx - 0.42 * s, feet_y - 2.55 * s), (cx + 0.42 * s, feet_y - 2.55 * s),
-               (cx + 0.95 * s, feet_y), (cx - 0.95 * s, feet_y)], fill=cloak)
-    d.ellipse([cx - 0.52 * s, feet_y - 3.35 * s, cx + 0.52 * s, feet_y - 2.45 * s], fill=cloak)
-    d.ellipse([cx - 0.28 * s, feet_y - 3.15 * s, cx + 0.28 * s, feet_y - 2.6 * s], fill=(2, 2, 6))
-    d.line([cx + 0.42 * s, feet_y - 2.55 * s, cx + 0.95 * s, feet_y], fill=rim, width=4)
-    d.arc([cx - 0.52 * s, feet_y - 3.35 * s, cx + 0.52 * s, feet_y - 2.45 * s],
-          start=-60, end=70, fill=rim, width=4)
-    if orb:
-        # staff with a glowing orb in the raised hand
-        sx = cx + 1.05 * s
-        d.line([sx, feet_y - 3.5 * s, sx, feet_y], fill=cloak, width=6)
-        glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        gd = ImageDraw.Draw(glow)
-        gd.ellipse([sx - 55, feet_y - 3.5 * s - 55, sx + 55, feet_y - 3.5 * s + 55],
-                   fill=(255, 220, 140, 255))
-        glow = glow.filter(ImageFilter.GaussianBlur(22))
-        base = img.convert("RGBA")
-        base = Image.alpha_composite(base, glow)
-        d2 = ImageDraw.Draw(base)
-        d2.ellipse([sx - 26, feet_y - 3.5 * s - 26, sx + 26, feet_y - 3.5 * s + 26],
-                   fill=(255, 240, 200, 255))
-        return base.convert("RGB")
+    body = (int(color[0] * 0.55), int(color[1] * 0.55), int(color[2] * 0.55)) if lit else (70, 80, 95)
+    d.rounded_rectangle([cx - wdt // 2, cy - hgt // 2 + hgt // 6,
+                         cx + wdt // 2, cy + hgt // 2], radius=wdt // 3, fill=body)
+    d.rectangle([cx - wdt // 6, cy - hgt // 2, cx + wdt // 6, cy - hgt // 2 + hgt // 5],
+                fill=(200, 210, 230))
+    if lit:
+        d.rounded_rectangle([cx - wdt // 3, cy - hgt // 4,
+                             cx + wdt // 3, cy + hgt // 3], radius=8, fill=color)
+        d.line([cx - wdt // 4, cy - hgt // 3, cx - wdt // 4, cy + hgt // 4],
+               fill=(255, 255, 255), width=3)
     return img
 
 
-def sigil(img, cx, cy, r, color, seed):
+def vesper(img, cx, feet_y, s, rim=(90, 230, 240), bottle_color=None, raise_arm=True):
+    """Vesper, the star-sailor: wide-brim hat, long coat, cyan rim light.
+    Optionally raises one arm holding a glowing bottle."""
+    d = ImageDraw.Draw(img)
+    coat = (10, 12, 30)
+    # long coat, flared at the hem
+    d.polygon([(cx - 0.30 * s, feet_y - 2.30 * s), (cx + 0.30 * s, feet_y - 2.30 * s),
+               (cx + 0.78 * s, feet_y), (cx - 0.78 * s, feet_y)], fill=coat)
+    # shoulders / torso
+    d.ellipse([cx - 0.34 * s, feet_y - 2.75 * s, cx + 0.34 * s, feet_y - 2.25 * s], fill=coat)
+    # head (shadowed face under the hat)
+    d.ellipse([cx - 0.20 * s, feet_y - 3.05 * s, cx + 0.20 * s, feet_y - 2.65 * s],
+              fill=(4, 4, 10))
+    # wide-brim hat: dome + brim
+    d.ellipse([cx - 0.26 * s, feet_y - 3.42 * s, cx + 0.26 * s, feet_y - 2.92 * s], fill=coat)
+    d.ellipse([cx - 0.62 * s, feet_y - 3.02 * s, cx + 0.62 * s, feet_y - 2.82 * s], fill=coat)
+    # hat band glint
+    d.arc([cx - 0.26 * s, feet_y - 3.42 * s, cx + 0.26 * s, feet_y - 2.92 * s],
+          start=200, end=340, fill=(255, 210, 120), width=5)
+    # cyan rim light down the right side
+    d.line([cx + 0.30 * s, feet_y - 2.30 * s, cx + 0.78 * s, feet_y], fill=rim, width=5)
+    d.arc([cx - 0.34 * s, feet_y - 2.75 * s, cx + 0.34 * s, feet_y - 2.25 * s],
+          start=-70, end=60, fill=rim, width=5)
+    if raise_arm and bottle_color is not None:
+        hx, hy = cx + 0.85 * s, feet_y - 3.35 * s
+        d.line([cx + 0.28 * s, feet_y - 2.55 * s, hx, hy], fill=coat, width=int(0.09 * s))
+        img = bottle(img, hx, hy - 0.35 * s, int(0.34 * s), int(0.55 * s), bottle_color)
+        d = ImageDraw.Draw(img)
+    return img
+
+
+def ship(img, cx, base_y, scale=1.0, sail_col=(120, 230, 245)):
+    """Chrome star-sail ship: curved hull, tall mast, glowing triangular sail."""
+    d = ImageDraw.Draw(img)
+    hull = (150, 160, 190)
+    hull_dark = (60, 70, 95)
+    # hull: crescent prow
+    d.polygon([(cx - 320 * scale, base_y - 60 * scale),
+               (cx + 320 * scale, base_y - 60 * scale),
+               (cx + 260 * scale, base_y + 60 * scale),
+               (cx - 260 * scale, base_y + 60 * scale)], fill=hull_dark)
+    d.polygon([(cx - 320 * scale, base_y - 60 * scale),
+               (cx + 320 * scale, base_y - 60 * scale),
+               (cx + 300 * scale, base_y - 10 * scale),
+               (cx - 300 * scale, base_y - 10 * scale)], fill=hull)
+    # prow tip curling up
+    d.polygon([(cx + 320 * scale, base_y - 60 * scale),
+               (cx + 400 * scale, base_y - 190 * scale),
+               (cx + 360 * scale, base_y - 40 * scale)], fill=hull)
+    # mast
+    d.line([cx, base_y - 60 * scale, cx, base_y - 780 * scale], fill=(210, 220, 240), width=10)
+    # glowing sail (big triangle)
+    sail = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ds = ImageDraw.Draw(sail)
+    ds.polygon([(cx, base_y - 780 * scale), (cx - 300 * scale, base_y - 90 * scale),
+                (cx + 300 * scale, base_y - 90 * scale)], fill=sail_col + (90,))
+    ds.line([cx, base_y - 780 * scale, cx + 300 * scale, base_y - 90 * scale],
+            fill=(255, 255, 255, 230), width=6)
+    ds.line([cx, base_y - 780 * scale, cx - 300 * scale, base_y - 90 * scale],
+            fill=(255, 255, 255, 180), width=4)
+    sail = sail.filter(ImageFilter.GaussianBlur(4))
+    img = Image.alpha_composite(img.convert("RGBA"), sail).convert("RGB")
+    # sail ribs
+    d = ImageDraw.Draw(img)
+    for t in (0.33, 0.66):
+        y = base_y - 780 * scale + (690 * scale) * t
+        half = 300 * scale * t
+        d.line([cx - half, y, cx + half, y], fill=(240, 250, 255), width=3)
+    return img
+
+
+def planet(img, cx, cy, r, base_col, band_cols, ring=True):
+    ring_l = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    if ring:
+        ImageDraw.Draw(ring_l).ellipse([cx - r * 1.7, cy - r * 0.28, cx + r * 1.7, cy + r * 0.28],
+                                       outline=(220, 200, 255, 230), width=10)
+        ring_l = ring_l.rotate(-18, center=(cx, cy), resample=Image.BICUBIC)
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(layer).ellipse([cx - r, cy - r, cx + r, cy + r], fill=base_col + (255,))
+    bands = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    db = ImageDraw.Draw(bands)
+    for i, bc in enumerate(band_cols):
+        y0 = cy - r + i * (2 * r) // len(band_cols)
+        db.rectangle([cx - r, y0, cx + r, y0 + (2 * r) // len(band_cols)], fill=bc + (90,))
+    mask = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(mask).ellipse([cx - r, cy - r, cx + r, cy + r], fill=255)
+    layer = Image.composite(Image.alpha_composite(layer, bands),
+                            Image.new("RGBA", (W, H), (0, 0, 0, 0)), mask)
+    out = img.convert("RGBA")
+    out = Image.alpha_composite(out, ring_l)
+    out = Image.alpha_composite(out, layer)
+    return out.convert("RGB")
+
+
+def sigil_chart(img, cx, cy, r, color, seed, empty_slot=4):
+    """Glowing star-chart: concentric rings, 12 bottle marks, one empty slot."""
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
     for rr, w in [(r, 6), (r * 0.82, 4), (r * 0.55, 8), (r * 0.3, 4)]:
@@ -145,8 +247,20 @@ def sigil(img, cx, cy, r, color, seed):
         x1, y1 = cx + r * 0.88 * math.cos(a), cy + r * 0.88 * math.sin(a)
         x2, y2 = cx + r * 0.98 * math.cos(a), cy + r * 0.98 * math.sin(a)
         d.line([x1, y1, x2, y2], fill=color + (255,), width=4)
-        gx, gy = cx + r * 0.68 * math.cos(a + 0.13), cy + r * 0.68 * math.sin(a + 0.13)
-        d.line([gx - 8, gy, gx + 8, gy + 6], fill=color + (220,), width=3)
+    # 12 bottle marks around the ring; slot `empty_slot` is an empty dashed circle
+    bottle_cols = [(255, 120, 190), (255, 200, 110), (110, 230, 255), (150, 255, 170),
+                   (255, 150, 110), (200, 140, 255), (255, 220, 140), (120, 255, 230),
+                   (255, 110, 140), (170, 200, 255), (255, 190, 200), (140, 255, 190)]
+    for k in range(12):
+        a = 2 * math.pi * k / 12 - math.pi / 2
+        bx, by = cx + r * 0.68 * math.cos(a), cy + r * 0.68 * math.sin(a)
+        if k == empty_slot:
+            d.ellipse([bx - 26, by - 26, bx + 26, by + 26],
+                      outline=(255, 80, 80, 255), width=5)
+            d.line([bx - 12, by - 12, bx + 12, by + 12], fill=(255, 80, 80, 255), width=4)
+            d.line([bx - 12, by + 12, bx + 12, by - 12], fill=(255, 80, 80, 255), width=4)
+        else:
+            d.ellipse([bx - 18, by - 18, bx + 18, by + 18], fill=bottle_cols[k] + (255,))
     glow = layer.filter(ImageFilter.GaussianBlur(12))
     base = img.convert("RGBA")
     base = Image.alpha_composite(base, glow)
@@ -167,146 +281,148 @@ def crystals(img, seed, y_base, c1, c2, n=7):
     return img
 
 
-def planet(img, cx, cy, r, base_col, band_cols):
-    ring = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(ring).ellipse([cx - r * 1.7, cy - r * 0.28, cx + r * 1.7, cy + r * 0.28],
-                                 outline=(220, 200, 255, 230), width=10)
-    ring = ring.rotate(-18, center=(cx, cy), resample=Image.BICUBIC)
-    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(layer).ellipse([cx - r, cy - r, cx + r, cy + r], fill=base_col + (255,))
-    bands = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    db = ImageDraw.Draw(bands)
-    for i, bc in enumerate(band_cols):
-        y0 = cy - r + i * (2 * r) // len(band_cols)
-        db.rectangle([cx - r, y0, cx + r, y0 + (2 * r) // len(band_cols)], fill=bc + (90,))
-    mask = Image.new("L", (W, H), 0)
-    ImageDraw.Draw(mask).ellipse([cx - r, cy - r, cx + r, cy + r], fill=255)
-    layer = Image.composite(Image.alpha_composite(layer, bands),
-                            Image.new("RGBA", (W, H), (0, 0, 0, 0)), mask)
-    out = img.convert("RGBA")
-    out = Image.alpha_composite(out, ring)
-    out = Image.alpha_composite(out, layer)
-    return out.convert("RGB")
-
-
-def pyramid(img, cx, base_y, wdt, hgt):
-    d = ImageDraw.Draw(img)
-    apex = (cx, base_y - hgt)
-    d.polygon([apex, (cx - wdt // 2, base_y), (cx, base_y)], fill=(28, 30, 58))
-    d.polygon([apex, (cx, base_y), (cx + wdt // 2, base_y)], fill=(120, 130, 180))
-    for i in range(1, 5):
-        y = base_y - hgt * i / 6
-        x0 = cx + (wdt / 2) * (i / 6) * 0.15
-        x1 = cx + (wdt / 2) * (1 - i / 6) + (wdt / 2) * (i / 6)
-        d.line([x0, y, x1, y], fill=(230, 230, 255), width=3)
-    return img
+BOTTLE_COLS = [(255, 120, 190), (255, 200, 110), (110, 230, 255), (150, 255, 170),
+               (255, 150, 110), (200, 140, 255), (255, 220, 140), (120, 255, 230),
+               (255, 110, 140), (170, 200, 255), (255, 190, 200), (140, 255, 190)]
 
 
 # ---- the 8 shots (each plays ~7.5 s; the sheet samples one frame per shot) ----
 def shot0():
-    img = nebula(11, (8, 6, 26), (88, 32, 110), (235, 120, 190),
-                 glow=(540, 620, 420, (150, 60, 120)))
-    img = stars(img, 12)
-    img = planet(img, 780, 480, 210, (200, 130, 170), [(150, 90, 140), (230, 170, 200)])
-    img = ridge(img, 13, 1560, (6, 5, 18))
-    img = traveller(img, 380, 1580, 150)
+    # OPENING GRAB: Vesper on the prow, bottle #1 held high, ringed planet.
+    img = nebula(111, (6, 8, 34), (40, 60, 130), (110, 220, 235),
+                 glow=(760, 480, 420, (40, 110, 140)))
+    img = stars(img, 112)
+    img = planet(img, 800, 430, 210, (150, 110, 190), [(110, 70, 150), (200, 150, 220)])
+    img = ship(img, 540, 1620, scale=0.9)
+    img = vesper(img, 880, 1440, 120, bottle_color=BOTTLE_COLS[0])
+    img = ridge(img, 113, 1620, (5, 6, 20))
     return img
 
 
 def shot1():
-    img = nebula(21, (4, 10, 30), (20, 70, 110), (90, 220, 210),
-                 glow=(540, 900, 380, (20, 110, 120)))
-    img = stars(img, 22)
-    img = pyramid(img, 540, 1500, 700, 900)
-    img = ridge(img, 23, 1500, (4, 8, 20))
+    # Sailing a neon nebula canyon: chrome cliffs left and right, ship mid-frame.
+    img = nebula(121, (8, 6, 36), (120, 40, 110), (255, 120, 170),
+                 glow=(540, 900, 380, (140, 40, 110)))
+    img = stars(img, 122)
+    d = ImageDraw.Draw(img)
+    d.polygon([(0, 0), (300, 0), (180, 1920), (0, 1920)], fill=(30, 26, 60))
+    d.polygon([(1080, 0), (780, 0), (900, 1920), (1080, 1920)], fill=(24, 22, 52))
+    d.line([300, 0, 180, 1920], fill=(255, 140, 190), width=5)
+    d.line([780, 0, 900, 1920], fill=(110, 230, 255), width=5)
+    img = ship(img, 540, 1450, scale=0.75)
+    img = vesper(img, 700, 1300, 95, bottle_color=BOTTLE_COLS[1])
     return img
 
 
 def shot2():
-    img = nebula(31, (12, 6, 30), (110, 60, 40), (250, 200, 110),
-                 glow=(540, 800, 360, (140, 100, 30)))
-    img = stars(img, 32)
-    img = sigil(img, 540, 780, 330, (255, 210, 120), 33)
-    img = crystals(img, 34, 1560, (90, 60, 130), (240, 190, 120), n=8)
-    img = ridge(img, 35, 1560, (8, 6, 16))
+    # Bottling a dying amber sun: close on Vesper, bottle filling with gold.
+    img = nebula(131, (14, 8, 28), (120, 70, 40), (255, 200, 110),
+                 glow=(540, 800, 420, (170, 110, 30)))
+    img = stars(img, 132)
+    img = glow_ellipse(img, 540, 700, 330, 330, (255, 200, 110), blur=60)
+    d = ImageDraw.Draw(img)
+    d.ellipse([300, 460, 780, 940], fill=(255, 215, 130))
+    d.ellipse([360, 520, 720, 880], fill=(255, 235, 170))
+    img = vesper(img, 540, 1750, 300, bottle_color=(255, 205, 110))
+    img = ridge(img, 133, 1700, (10, 8, 18))
     return img
 
 
 def shot3():
-    img = nebula(41, (4, 8, 28), (30, 60, 140), (120, 200, 255),
-                 glow=(540, 500, 400, (40, 90, 160)))
-    img = stars(img, 42)
-    # light beams
-    beams = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    db = ImageDraw.Draw(beams)
-    for x0, wdt in [(180, 90), (480, 130), (820, 80)]:
-        db.polygon([(x0, 0), (x0 + wdt, 0), (x0 + wdt + 160, H), (x0 + 160, H)],
-                   fill=(180, 220, 255, 40))
-    img = Image.alpha_composite(img.convert("RGBA"), beams).convert("RGB")
-    img = crystals(img, 44, 1560, (40, 80, 150), (150, 220, 255), n=9)
-    img = ridge(img, 45, 1560, (4, 6, 18))
+    # The sigil star-chart: 12 bottles marked, one empty slot in red.
+    img = nebula(141, (6, 10, 34), (30, 80, 130), (110, 210, 255),
+                 glow=(540, 800, 380, (30, 100, 150)))
+    img = stars(img, 142, n=520)
+    img = sigil_chart(img, 540, 820, 360, (120, 220, 255), 143, empty_slot=4)
+    img = vesper(img, 540, 1700, 150, bottle_color=None, raise_arm=False)
+    img = ridge(img, 144, 1620, (5, 7, 20))
     return img
 
 
 def shot4():
-    img = nebula(51, (6, 6, 28), (70, 40, 120), (200, 140, 235),
-                 glow=(540, 1000, 380, (90, 50, 130)))
-    img = stars(img, 52, n=520)
-    # glowing path
+    # Crystal plain under twin moons: 12 glowing bottles in a row.
+    img = nebula(151, (8, 8, 36), (60, 50, 120), (190, 150, 255),
+                 glow=(540, 600, 400, (90, 70, 150)))
+    img = stars(img, 152)
     d = ImageDraw.Draw(img)
-    d.polygon([(470, 1920), (610, 1920), (560, 1050), (520, 1050)], fill=(120, 80, 180))
-    d.line([540, 1050, 540, 1920], fill=(240, 200, 255), width=6)
-    img = traveller(img, 540, 1180, 130)
-    img = ridge(img, 53, 1560, (6, 5, 18))
+    d.ellipse([180, 180, 330, 330], fill=(235, 240, 255))
+    d.ellipse([760, 120, 980, 340], fill=(200, 220, 255))
+    d.ellipse([800, 160, 940, 300], fill=(235, 240, 255))
+    img = crystals(img, 153, 1560, (60, 90, 160), (150, 220, 255), n=8)
+    for k, col in enumerate(BOTTLE_COLS):
+        x = 90 + k * 82
+        img = bottle(img, x, 1520, 44, 78, col)
+    img = vesper(img, 540, 1500, 130, bottle_color=None, raise_arm=False)
+    img = ridge(img, 154, 1560, (6, 6, 20))
     return img
 
 
 def shot5():
-    img = nebula(61, (10, 6, 28), (120, 40, 90), (255, 130, 160),
-                 glow=(540, 700, 400, (150, 50, 90)))
-    img = stars(img, 62)
-    # chrome torus
+    # TWIST: the empty 13th bottle raised to her own dimming blue-white sun.
+    img = nebula(161, (10, 10, 34), (40, 50, 100), (150, 170, 220),
+                 glow=(540, 700, 300, (60, 70, 110)))
+    img = stars(img, 162, n=260)
+    img = glow_ellipse(img, 540, 560, 150, 150, (180, 200, 255), blur=40)
     d = ImageDraw.Draw(img)
-    d.ellipse([240, 620, 840, 1220], outline=(200, 210, 240), width=46)
-    d.arc([240, 620, 840, 1220], start=200, end=330, fill=(255, 255, 255), width=46)
-    # comet
-    comet = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    dc = ImageDraw.Draw(comet)
-    dc.line([150, 300, 620, 620], fill=(255, 255, 255, 220), width=8)
-    dc.ellipse([600, 600, 660, 660], fill=(255, 255, 255, 255))
-    comet = comet.filter(ImageFilter.GaussianBlur(6))
-    img = Image.alpha_composite(img.convert("RGBA"), comet).convert("RGB")
-    img = ridge(img, 63, 1560, (8, 5, 16))
+    d.ellipse([420, 440, 660, 680], fill=(200, 215, 255))
+    d.ellipse([470, 490, 610, 630], fill=(235, 242, 255))
+    # dim bottles at her feet
+    for k, col in enumerate(BOTTLE_COLS[:6]):
+        x = 180 + k * 70
+        img = bottle(img, x, 1680, 40, 70, col, lit=False)
+    img = vesper(img, 620, 1700, 260, bottle_color=None, raise_arm=False)
+    # empty bottle raised high in her hand
+    img = bottle(img, 880, 820, 60, 100, (120, 130, 150), lit=False)
+    d = ImageDraw.Draw(img)
+    d.line([700, 1080, 870, 860], fill=(10, 12, 30), width=22)
     return img
 
 
 def shot6():
-    img = nebula(71, (10, 8, 26), (120, 80, 30), (255, 210, 120),
-                 glow=(540, 820, 420, (160, 110, 30)))
-    img = stars(img, 72)
-    # sigil gate: two pillars and a glowing portal
+    # Pouring the light back: a rainbow beam arcs from the bottles into the sun.
+    img = nebula(171, (8, 8, 36), (90, 60, 130), (255, 190, 120),
+                 glow=(540, 700, 420, (170, 100, 60)))
+    img = stars(img, 172)
+    # rainbow beam: concentric arcs from the bottles (bottom) to the sun (top)
+    beam = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    db = ImageDraw.Draw(beam)
+    beam_cols = [(255, 80, 120), (255, 170, 60), (255, 230, 120),
+                 (120, 255, 170), (110, 220, 255), (190, 140, 255)]
+    for i, bc in enumerate(beam_cols):
+        r0 = 620 - i * 26
+        db.arc([540 - r0, 560 - r0, 540 + r0, 560 + r0], start=55, end=125,
+               fill=bc + (230,), width=22)
+    beam = beam.filter(ImageFilter.GaussianBlur(10))
+    img = Image.alpha_composite(img.convert("RGBA"), beam).convert("RGB")
+    img = glow_ellipse(img, 540, 560, 260, 260, (255, 210, 130), blur=50)
     d = ImageDraw.Draw(img)
-    for x in (300, 780):
-        d.polygon([(x - 55, 1560), (x - 40, 700), (x + 40, 700), (x + 55, 1560)],
-                  fill=(40, 36, 70))
-        d.line([x - 40, 700, x - 55, 1560], fill=(255, 220, 150), width=4)
-    portal = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    dp = ImageDraw.Draw(portal)
-    dp.ellipse([390, 640, 690, 1560], fill=(255, 220, 140, 235))
-    portal = portal.filter(ImageFilter.GaussianBlur(30))
-    img = Image.alpha_composite(img.convert("RGBA"), portal).convert("RGB")
-    img = sigil(img, 540, 1100, 210, (255, 220, 140), 73)
-    img = ridge(img, 74, 1560, (8, 6, 14))
+    d.ellipse([380, 400, 700, 720], fill=(255, 220, 140))
+    d.ellipse([430, 450, 650, 670], fill=(255, 240, 190))
+    for k, col in enumerate(BOTTLE_COLS):
+        x = 90 + k * 82
+        img = bottle(img, x, 1560, 44, 78, col)
+    img = vesper(img, 540, 1500, 130, bottle_color=None, raise_arm=False)
+    img = ridge(img, 173, 1560, (8, 7, 20))
     return img
 
 
 def shot7():
-    img = nebula(81, (10, 6, 28), (100, 50, 120), (255, 190, 130),
-                 glow=(540, 620, 460, (170, 90, 90)))
-    img = stars(img, 82)
-    img = planet(img, 300, 420, 150, (220, 160, 120), [(180, 120, 90), (250, 200, 150)])
-    img = ridge(img, 83, 1560, (6, 5, 18))
-    img = traveller(img, 620, 1580, 150, orb=True)
+    # FINAL: Vesper on the prow again, all 13 bottles glowing, her sun blazing.
+    img = nebula(181, (10, 8, 36), (90, 60, 130), (255, 200, 120),
+                 glow=(540, 500, 460, (180, 110, 50)))
+    img = stars(img, 182)
+    img = planet(img, 800, 430, 210, (150, 110, 190), [(110, 70, 150), (200, 150, 220)])
+    img = glow_ellipse(img, 300, 480, 240, 240, (255, 210, 130), blur=55)
+    d = ImageDraw.Draw(img)
+    d.ellipse([170, 350, 430, 610], fill=(255, 220, 140))
+    d.ellipse([210, 390, 390, 570], fill=(255, 240, 190))
+    img = ship(img, 540, 1620, scale=0.9)
+    # all 13 bottles glowing along the deck
+    for k, col in enumerate(BOTTLE_COLS + [(255, 215, 130)]):
+        x = 150 + k * 62
+        img = bottle(img, x, 1560, 40, 70, col)
+    img = vesper(img, 880, 1440, 120, bottle_color=(255, 215, 130))
+    img = ridge(img, 183, 1620, (7, 6, 20))
     return img
 
 
@@ -332,17 +448,18 @@ def build_video():
         args += ["-loop", "1", "-framerate", "30", "-t", str(SHOT_LEN), "-i", p]
     # --- audio: original synth-pad chords, one sine per note ---
     chords = [
-        [110.00, 164.81, 246.94, 329.63],   # Am9
-        [87.31, 174.61, 220.00, 329.63],    # Fmaj7
-        [130.81, 164.81, 196.00, 246.94],   # Cmaj7
-        [98.00, 146.83, 293.66, 440.00],    # Gadd9
+        [146.83, 174.61, 220.00, 261.63, 329.63],  # Dm9
+        [116.54, 146.83, 174.61, 220.00],          # Bbmaj7
+        [174.61, 220.00, 261.63, 329.63],          # Fmaj7
+        [130.81, 164.81, 196.00, 293.66],          # Cadd9
     ]
     cd = TOTAL / 4
     audio_inputs = []  # (freq, start, duration)
     for ci, chord in enumerate(chords):
         for f in chord:
             audio_inputs.append((f, ci * cd, cd))
-    audio_inputs.append((55.0, 0.0, TOTAL))  # low bass root
+    audio_inputs.append((55.0, 0.0, TOTAL))   # low bass root
+    audio_inputs.append((1174.66, 0.0, TOTAL))  # high shimmer
     base = len(shots)
     for j, (f, start, dur) in enumerate(audio_inputs):
         args += ["-f", "lavfi", "-t", str(dur), "-i",
@@ -354,18 +471,17 @@ def build_video():
                   f":d=1:s={W}x{H}:fps=30[v{i}]")
     prev = "v0"
     for k in range(1, len(shots)):
-        off = k * SHOT_LEN - (k - 1) * FADE - FADE
         off = round(SHOT_LEN * k - FADE * k, 3)
-        # offset of k-th fade: k*7.5 - k*0.75 = k*6.75
         fc.append(f"[{prev}][v{k}]xfade=transition=fade:duration={FADE}:offset={off}[x{k}]")
         prev = f"x{k}"
     fc.append(f"[{prev}]format=yuv420p[vout]")
     amix_labels = []
     for j, (f, start, dur) in enumerate(audio_inputs):
         idx = base + j
+        vol = 0.18 if f == 1174.66 else 0.5
         fc.append(f"[{idx}]afade=t=in:st=0:d=2.5,"
                   f"afade=t=out:st={dur - 2.5:.3f}:d=2.5,"
-                  f"adelay={int(start * 1000)}|{int(start * 1000)},volume=0.5[a{j}]")
+                  f"adelay={int(start * 1000)}|{int(start * 1000)},volume={vol}[a{j}]")
         amix_labels.append(f"[a{j}]")
     n_audio = len(audio_inputs)
     fc.append(f"{''.join(amix_labels)}amix=inputs={n_audio}:normalize=0[mix]")
